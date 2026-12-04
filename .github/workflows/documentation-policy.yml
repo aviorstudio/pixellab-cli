@@ -1,14 +1,19 @@
 name: Documentation policy
+run-name: "${{ case(github.event.pull_request.draft == true, format('Draft PR #{0} \u00b7 ', github.event.pull_request.number), '') }}${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
 on:
   push:
+    branches: ["main"]
+    tags: ['**']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   documentation-policy:
-    name: Documentation policy
+    if: "${{ (github.event.pull_request.draft != true) }}"
+    name: "${{ case(github.event.pull_request.draft == true, 'Draft - ', '') }}Documentation policy"
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
