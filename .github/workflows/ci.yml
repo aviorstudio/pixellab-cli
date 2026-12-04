@@ -1,6 +1,8 @@
 name: CI
+run-name: "${{ case(github.event.pull_request.draft == true, format('Draft PR #{0} \u00b7 ', github.event.pull_request.number), '') }}${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
 'on':
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 permissions:
@@ -10,12 +12,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native-cli:
-    name: Native CLI
+    if: "${{ (github.event.pull_request.draft != true) }}"
+    name: "${{ case(github.event.pull_request.draft == true, 'Draft - ', '') }}Native CLI"
     uses: ./.github/workflows/cli-native.yml
     permissions:
       contents: read
   quality:
-    name: Rust formatting and lint
+    if: "${{ (github.event.pull_request.draft != true) }}"
+    name: "${{ case(github.event.pull_request.draft == true, 'Draft - ', '') }}Rust formatting and lint"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
