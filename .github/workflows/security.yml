@@ -1,0 +1,40 @@
+name: Security
+on:
+  schedule:
+    - cron: '9 2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+      - run: mise run test:security
+      - name: Report security check failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title='Security checks failed'
+          issue=$(gh issue list --state open --search "$title in:title" --json number,title --jq '.[] | select(.title == "Security checks failed") | .number' | head -n 1)
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if test -n "$issue"; then
+            gh issue comment "$issue" --body "Security checks failed at $GITHUB_SHA. See $link."
+          else
+            gh issue create --title "$title" --body "Security checks failed at $GITHUB_SHA. See $link."
+          fi
