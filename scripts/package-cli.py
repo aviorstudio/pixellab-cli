@@ -1,31 +1,24 @@
-"""Package and smoke-test the native release executable."""
-import os
-from native_linkage import verify_linkage
-from pathlib import Path
+"""Verify the candidate's actual native executable before Akros archives it."""
+
 import platform
-import subprocess
-import tarfile
-import zipfile
+import sys
+from pathlib import Path
 
-system, arch, extension = (os.environ[name] for name in ('RELEASE_PLATFORM', 'RELEASE_ARCH', 'RELEASE_EXTENSION'))
-expected_system = {'Linux': 'Linux', 'Darwin': 'Darwin', 'Windows': 'Windows'}[system]
-assert platform.system() == expected_system
-actual_arch = platform.machine().lower()
-assert actual_arch in ({'x86_64', 'amd64'} if arch == 'x86_64' else {'arm64', 'aarch64'}), actual_arch
-assert extension == ('zip' if system == 'Windows' else 'tar.gz')
-executable = 'pxlb.exe' if system == 'Windows' else 'pxlb'
-binary = Path('target')/os.environ['RUST_TARGET']/'release'/executable
-identity = f"pxlb {os.environ['VERSION']}\ncommit: {os.environ['COMMIT']}\nbuilt: {os.environ['DATE']}"
-assert subprocess.check_output([str(binary), '--version'], text=True).strip() == identity
-Path('dist').mkdir(exist_ok=True)
-archive = Path('dist')/f'pxlb_{system}_{arch}.{extension}'
-if extension == 'zip':
-    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
-        bundle.write(binary, executable)
-        bundle.write('README.md', 'README.md')
-else:
-    with tarfile.open(archive, 'w:gz') as bundle:
-        bundle.add(binary, arcname=executable)
-        bundle.add('README.md', arcname='README.md')
+from native_linkage import verify_linkage
 
-verify_linkage(binary, system)
+
+binary, target = sys.argv[1:]
+arch, _, platform_target = target.partition('-')
+expected_arches = {
+    'x86_64': {'x86_64', 'amd64'},
+    'aarch64': {'aarch64', 'arm64'},
+}
+systems = {
+    'unknown-linux-musl': 'Linux',
+    'apple-darwin': 'Darwin',
+    'pc-windows-msvc': 'Windows',
+}
+system = systems[platform_target]
+if platform.system() != system or platform.machine().lower() not in expected_arches[arch]:
+    raise ValueError('The release executable must be tested on its declared native platform')
+verify_linkage(Path(binary), system)

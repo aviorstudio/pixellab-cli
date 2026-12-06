@@ -1,0 +1,9 @@
+version = 1
+stack = "rust-cli"
+
+[merge]
+mode = "auto"
+max_group_size = 10
+validate_stale = true
+required_checks = []
+sensitive = ["*crypto*", "*jwt*", "*oauth*", "*openssl*", "*reqwest*", "*ring*", "*rustls*", "*tls*"]

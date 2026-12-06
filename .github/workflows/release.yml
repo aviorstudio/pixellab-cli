@@ -1,19 +1,26 @@
 name: Release
-'on':
+on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump
-        required: true
+        description: Stable version increment for all native archives
         type: choice
+        required: true
+        default: patch
         options: [patch, minor, major]
+
 permissions: {}
-concurrency: release-${{ github.repository }}
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   identity:
     name: Select immutable release identity
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -21,97 +28,102 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       date: ${{ steps.release.outputs.date }}
     steps:
-    - name: Check out source
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-    - name: Determine release version
-      id: release
-      env:
-        BUMP: ${{ inputs.bump }}
-      run: |
-        set -euo pipefail
-        test "$GITHUB_REF" = refs/heads/main || { echo 'Run releases from main.' >&2; exit 1; }
-        prefix=v
-        git fetch --tags --force
-        latest="$(git tag --list "${prefix}[0-9]*" | sed -E "s/^${prefix}//" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
-        test -n "$latest" || latest=0.0.0
-        IFS=. read -r major minor patch <<< "$latest"
-        case "$BUMP" in
-          major) major=$((major + 1)); minor=0; patch=0 ;;
-          minor) minor=$((minor + 1)); patch=0 ;;
-          patch) patch=$((patch + 1)) ;;
-          *) exit 1 ;;
-        esac
-        version="$major.$minor.$patch"
-        tag="$prefix$version"
-        if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-          echo "Release tag already exists; refusing to replace it." >&2
-          exit 1
-        fi
-        printf 'version=%s\ntag=%s\ndate=%s\n' "$version" "$tag" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-  build-cli:
-    name: Build native CLI
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          task: binary-only
+      - id: release
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          akros release plan --tag-prefix v --baseline 0.0.0 --bump "$BUMP"
+          printf 'date=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+  validate:
+    name: Build and verify all native archives
     needs: identity
-    uses: ./.github/workflows/cli-native.yml
     permissions:
       contents: read
+    uses: ./.github/workflows/ci.yml
     with:
       release: true
       version: ${{ needs.identity.outputs.version }}
       date: ${{ needs.identity.outputs.date }}
-  accept-cli:
-    name: Accept CLI release archives
-    needs: build-cli
+
+  accept:
+    name: Attest the complete native release
+    needs: [identity, validate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       attestations: write
       id-token: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-    - name: Download native archives
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        pattern: native-cli-*
-        merge-multiple: true
-        path: dist
-    - name: Require all six platforms and record checksums
-      run: |
-        set -euo pipefail
-        cd dist
-        for platform in Linux Darwin Windows; do
-          extension=tar.gz
-          [ "$platform" != Windows ] || extension=zip
-          for arch in x86_64 arm64; do
-            test -s "pxlb_${platform}_${arch}.${extension}"
-          done
-        done
-        test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
-        sha256sum -- *.tar.gz *.zip > checksums.txt
-    - name: Attest accepted release archives
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
-      with:
-        subject-path: dist/*
-    - name: Upload accepted archives
-      id: accepted
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: accepted-cli-${{ github.sha }}-${{ github.run_attempt }}
-        path: dist/*
-        if-no-files-found: error
-        retention-days: 7
     outputs:
-      artifact-id: ${{ steps.accepted.outputs.artifact-id }}
+      artifact: ${{ steps.accepted.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-cli-*
+          merge-multiple: true
+          path: dist
+      - name: Require all six native platforms
+        run: |
+          set -euo pipefail
+          cd dist
+          for platform in Linux Darwin Windows; do
+            extension=tar.gz
+            if [[ "$platform" == Windows ]]; then extension=zip; fi
+            for architecture in x86_64 arm64; do
+              test -s "pxlb_${platform}_${architecture}.$extension"
+            done
+          done
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
+          sha256sum -- *.tar.gz *.zip > checksums.txt
+      - uses: ./.akros
+        with:
+          task: attest
+          subject-path: dist/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.identity.outputs.tag }}
+        run: akros release accept --tag "$TAG" --assets dist
+      - uses: actions/upload-artifact@v7
+        id: accepted
+        with:
+          name: accepted-cli-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    name: Publish verified archives
-    needs: [identity, accept-cli]
-    uses: nicodes/tools/.github/workflows/cli-publish.yml@f412061a7a3f0914db9e09d1159e69504aee8706
+    name: Publish the verified native archives
+    needs: [identity, accept]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
+      actions: read
+      attestations: read
       contents: write
-    with:
-      tools-ref: f412061a7a3f0914db9e09d1159e69504aee8706
-      binary: pxlb
-      tag: ${{ needs.identity.outputs.tag }}
-      artifact-id: ${{ needs.accept-cli.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.akros
+        with:
+          task: binary-only
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.accept.outputs.artifact }}
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.identity.outputs.tag }}
+        run: akros release publish --tag "$TAG" --assets dist --current-main true
